@@ -1,0 +1,149 @@
+---
+title: "joint plots"
+format: html
+editor: visual
+---
+
+```{r}
+#| label: combined-regional-price-patterns
+#| fig-width: 14
+#| fig-height: 6
+#| dpi: 300
+#| message: false
+#| warning: false
+
+library(tidyverse)
+library(readxl)
+
+# FMAP.xlsx is in the same folder as this QMD
+fmap <- read_excel("FMAP.xlsx", sheet = "Data")
+
+# Select one category from each member's analysis
+selected_categories <- tribble(
+  ~EFPG_name, ~Panel,
+  
+  "Non-whole-grain flour, bread mixes, and frozen dough",
+  "Flour, bread mixes, and frozen dough\n(Marina)",
+  
+  "Other starchy vegetables, fresh",
+  "Other starchy vegetables, fresh\n(Julia)",
+  
+  "Whole cream and sour cream",
+  "Whole cream and sour cream\n(Hannah)"
+)
+
+selected_regions <- c(
+  "Census Region 1: Northeast",
+  "Census Region 2: Midwest",
+  "Census Region 3: South",
+  "Census Region 4: West"
+)
+
+region_names <- c("Northeast", "Midwest", "South", "West")
+
+# Prepare monthly observations
+plot_data <- fmap |>
+  filter(
+    Metroregion_name %in% selected_regions,
+    Year >= 2012,
+    Year <= 2018
+  ) |>
+  inner_join(selected_categories, by = "EFPG_name") |>
+  mutate(
+    Date = as.Date(sprintf("%04d-%02d-01", Year, Month)),
+    Region = factor(
+      Metroregion_name,
+      levels = selected_regions,
+      labels = region_names
+    ),
+    Panel = factor(
+      Panel,
+      levels = selected_categories$Panel
+    )
+  ) |>
+  arrange(Panel, Region, Date)
+
+# Consistent region colors across all three panels
+region_colors <- c(
+  "Northeast" = "#0072B2",
+  "Midwest"   = "#D55E00",
+  "South"     = "#009E73",
+  "West"      = "#CC79A7"
+)
+
+combined_plot <- ggplot(
+  plot_data,
+  aes(
+    x = Date,
+    y = Price_index_GEKS,
+    color = Region,
+    group = Region
+  )
+) +
+  geom_vline(
+    xintercept = as.Date("2018-01-01"),
+    linetype = "dashed",
+    color = "grey55",
+    linewidth = 0.5
+  ) +
+  geom_line(linewidth = 0.8) +
+  facet_wrap(
+    ~ Panel,
+    nrow = 1,
+    scales = "free_y"
+  ) +
+  scale_color_manual(
+    values = region_colors,
+    drop = FALSE
+  ) +
+  scale_x_date(
+    breaks = as.Date(
+      c("2012-01-01", "2014-01-01",
+        "2016-01-01", "2018-01-01")
+    ),
+    date_labels = "%Y"
+  ) +
+  labs(
+    title = "Monthly Price Patterns Across Three Food Categories",
+    
+    x = NULL,
+    y = "GEKS price index",
+    color = NULL,
+    caption = paste(
+      "Source: USDA F-MAP. Dashed line marks the start of the 2018 test period.",
+      "Vertical scales vary by panel.",
+      sep = "\n"
+    )
+  ) +
+  theme_minimal(base_size = 15) +
+  theme(
+    legend.position = "bottom",
+    panel.grid.minor = element_blank(),
+    strip.text = element_text(
+      face = "bold",
+      size = 13,
+      color = "#17354A"
+    ),
+    plot.title = element_text(
+      face = "bold",
+      size = 21,
+      color = "#17354A"
+    ),
+    plot.subtitle = element_text(size = 13),
+    plot.caption = element_text(size = 10, hjust = 0),
+    panel.spacing = grid::unit(1.2, "lines")
+  )
+
+combined_plot
+
+# Save the image in your project folder
+ggsave(
+  "combined_regional_price_patterns.png",
+  plot = combined_plot,
+  width = 14,
+  height = 6,
+  units = "in",
+  dpi = 300,
+  bg = "white"
+)
+```
