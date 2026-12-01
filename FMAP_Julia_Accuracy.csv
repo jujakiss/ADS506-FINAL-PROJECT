@@ -1,4 +1,4 @@
-Category,Region,Model,RMSE,MAE,MAPE
+category,region,model,RMSE,MAE,MAPE
 "Beans, lentils, and peas, canned",Census Region 1: Northeast,ARIMA,0.019154522499144594,0.015436308902712432,1.5037995534212611
 "Beans, lentils, and peas, canned",Census Region 2: Midwest,ARIMA,0.011765135123899031,0.009813826592530226,0.9814793676960715
 "Beans, lentils, and peas, canned",Census Region 3: South,ARIMA,0.008041391141651106,0.006095974762249379,0.5999028138189764

@@ -21,6 +21,8 @@ library(readxl)
 library(dplyr)
 library(ggplot2)
 library(lubridate)
+library(fpp3)
+library(tidyverse)
 
 # Import USDA F-MAP data
 fmap <- read_excel("FMAP.xlsx", sheet = "Data")
@@ -82,6 +84,28 @@ coverage <- fmap %>%
 summary(coverage$Months)
 ```
 
+```{r}
+seasonality_ranking <- fmap %>%
+  filter(
+    year(Date) <= 2017,
+    grepl("^Census Region", Metroregion_name)
+  ) %>%
+  mutate(Month_Index = yearmonth(Date)) %>%
+  as_tsibble(
+    key = c(EFPG_name, Metroregion_name),
+    index = Month_Index
+  ) %>%
+  features(Price_index_GEKS, feat_stl) %>%
+  group_by(EFPG_name) %>%
+  summarise(
+    Average_Strength = mean(seasonal_strength_year),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(Average_Strength))
+
+print(seasonality_ranking)
+```
+
 ## Exploring Seasonality Across Food Categories
 
 *This section explores monthly price patterns across selected food categories and U.S. Census regions. The goal is to identify recurring seasonal behavior and determine which categories may be suitable for further forecasting analysis.*
@@ -132,44 +156,7 @@ ggplot(seasonal_data,
   )
 ```
 
-## Evaluating Seasonal Strength
-
-*This section measures seasonal strength across food categories and geographic regions to identify suitable subseries for forecasting.*
-
-```{r}
-library(forecast)
-library(tidyr)
-
-seasonality_results <- fmap %>%
-  filter(Metroregion_name %in% selected_regions) %>%
-  group_by(EFPG_name, Metroregion_name) %>%
-  arrange(Date, .by_group = TRUE) %>%
-  summarise(
-    Seasonal_Strength = {
-      x <- ts(Price_index_GEKS, frequency = 12)
-      fit <- stl(x, s.window = "periodic")
-      seasonal <- fit$time.series[, "seasonal"]
-      remainder <- fit$time.series[, "remainder"]
-      
-      max(
-        0,
-        1 - var(remainder) / var(seasonal + remainder)
-      )
-    },
-    .groups = "drop"
-  )
-
-# Rank food categories by average seasonal strength
-seasonality_ranking <- seasonality_results %>%
-  group_by(EFPG_name) %>%
-  summarise(
-    Average_Strength = mean(Seasonal_Strength),
-    .groups = "drop"
-  ) %>%
-  arrange(desc(Average_Strength))
-
-print(head(seasonality_ranking, 20))
-```
+## 
 
 ## Comparing Monthly Seasonal Patterns
 
@@ -430,6 +417,7 @@ Several food categories display recurring annual patterns, particularly fresh wh
 
 ```{r}
 fmap_features <- fmap_ts %>%
+  filter(year(Month_Index) <= 2017) %>%
   features(Price_index_GEKS, feat_stl)
 
 print(fmap_features)
@@ -688,6 +676,8 @@ ggplot(best_series_models,
   )
 ```
 
+#### 4.8 Frequency of Best Performing Models
+
 ```{r}
 best_series_models %>%
   count(.model, name = "Series_Won") %>%
@@ -695,7 +685,42 @@ best_series_models %>%
   arrange(desc(Series_Won))
 ```
 
-#### 4.9 Actual vs. Forecasted Price Indexes
+#### 4.9 MAE Verification of Best Performing Models
+
+```{r}
+# Identify the best model for each series using MAE
+best_series_mae <- fmap_accuracy %>%
+  group_by(EFPG_name, Metroregion_name) %>%
+  slice_min(MAE, n = 1, with_ties = FALSE) %>%
+  ungroup()
+
+# Count model wins based on MAE
+best_series_mae %>%
+  count(.model, name = "Series_Won")
+
+# Compare RMSE and MAE winners
+model_agreement <- best_series_models %>%
+  select(EFPG_name, Metroregion_name,
+         RMSE_Model = .model) %>%
+  left_join(
+    best_series_mae %>%
+      select(EFPG_name, Metroregion_name,
+             MAE_Model = .model),
+    by = c("EFPG_name", "Metroregion_name")
+  ) %>%
+  mutate(Same_Model = RMSE_Model == MAE_Model)
+
+model_agreement %>%
+  summarise(
+    Total_Series = n(),
+    Matching_Winners = sum(Same_Model),
+    Agreement_Percentage = 100 * mean(Same_Model)
+  )
+```
+
+Using MAE instead of RMSE produced the same winning model for 36 of the 40 time series, resulting in 90% agreement. ETS remained the most frequently selected model, followed by ARIMA and SNAIVE. This suggests that our overall findings are fairly consistent regardless of which error metric is used to select the best model.
+
+#### 4.10 Actual vs. Forecasted Price Indexes
 
 ```{r}
 #| fig-width: 15
@@ -792,16 +817,31 @@ knitr::kable(
 ## 6. Export Results for Combined Team Analysis
 
 ```{r}
+# Export accuracy results
 final_accuracy <- fmap_accuracy %>%
-  rename(
-    Category = EFPG_name,
-    Region = Metroregion_name,
-    Model = .model
+  transmute(
+    category = EFPG_name,
+    region = Metroregion_name,
+    model = .model,
+    RMSE,
+    MAE,
+    MAPE
   )
 
 write_csv(final_accuracy, "FMAP_Julia_Accuracy.csv")
 
-write_csv(fmap_features, "FMAP_Julia_Features.csv")
+# Export seasonal strength results
+final_seasonality <- fmap_features %>%
+  transmute(
+    category = EFPG_name,
+    region = Metroregion_name,
+    seasonal_strength = seasonal_strength_year
+  )
 
-nrow(final_accuracy)
+write_csv(final_seasonality, "FMAP_Julia_Seasonality.csv")
+
+# Verify exports
+cat("Accuracy rows:", nrow(final_accuracy), "\n")
+cat("Seasonality rows:", nrow(final_seasonality), "\n")
+cat("Saved in:", getwd(), "\n")
 ```
