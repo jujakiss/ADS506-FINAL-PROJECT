@@ -23,13 +23,13 @@ selected_categories <- tribble(
   ~EFPG_name, ~Panel,
   
   "Non-whole-grain flour, bread mixes, and frozen dough",
-  "Flour, bread mixes, and frozen dough\n(Marina)",
+  "Flour, bread mixes, and frozen dough\n",
   
   "Other starchy vegetables, fresh",
-  "Other starchy vegetables, fresh\n(Julia)",
+  "Other starchy vegetables, fresh\n",
   
   "Whole cream and sour cream",
-  "Whole cream and sour cream\n(Hannah)"
+  "Whole cream and sour cream\n"
 )
 
 selected_regions <- c(
@@ -90,7 +90,7 @@ combined_plot <- ggplot(
   facet_wrap(
     ~ Panel,
     nrow = 1,
-    scales = "free_y"
+    scales = "fixed"
   ) +
   scale_color_manual(
     values = region_colors,
@@ -111,7 +111,7 @@ combined_plot <- ggplot(
     color = NULL,
     caption = paste(
       "Source: USDA F-MAP. Dashed line marks the start of the 2018 test period.",
-      "Vertical scales vary by panel.",
+      
       sep = "\n"
     )
   ) +
