@@ -1,0 +1,525 @@
+---
+title: "FMAP_Final_Analysis.qmd"
+format: html
+editor: visual
+---
+
+## 1. Combining Results
+
+```{r}
+library(fpp3)
+library(tidyverse)
+
+# GitHub repository
+repo <- paste0(
+  "https://raw.githubusercontent.com/",
+  "jujakiss/ADS506-FINAL-PROJECT/main/"
+)
+
+# Combine team accuracy results
+accuracy_all <- bind_rows(
+  read_csv(paste0(repo, "FMAP_Julia_Accuracy.csv")),
+  read_csv(paste0(repo, "FMAP_Hannah_Accuracy.csv")),
+  read_csv(paste0(repo, "FMAP_Marina_Accuracy.csv"))
+)
+
+# Standardize column names
+accuracy_all <- accuracy_all %>%
+  rename(
+    category = any_of("EFPG_name"),
+    region = any_of("Metroregion_name"),
+    model = any_of(".model")
+  )
+
+# Verify combined results
+glimpse(accuracy_all)
+
+accuracy_all %>%
+  count(model)
+
+accuracy_all %>%
+  distinct(category, region) %>%
+  nrow()
+```
+
+## **2. Improvement Over Seasonal Naïve**
+
+#### 2.1 Overall model performance
+
+```{r}
+overall_accuracy <- accuracy_all %>%
+  group_by(model) %>%
+  summarise(
+    Mean_RMSE = mean(RMSE),
+    Mean_MAE = mean(MAE),
+    Mean_MAPE = mean(MAPE),
+    .groups = "drop"
+  ) %>%
+  arrange(Mean_MAPE)
+
+overall_accuracy
+```
+
+#### 2.2 Improvement over SNAIVE
+
+```{r}
+baseline_mape <- overall_accuracy %>%
+  filter(model == "SNAIVE") %>%
+  pull(Mean_MAPE)
+
+model_improvement <- overall_accuracy %>%
+  mutate(
+    MAPE_Reduction = baseline_mape - Mean_MAPE,
+    Relative_Improvement = 
+      (MAPE_Reduction / baseline_mape) * 100
+  )
+
+model_improvement
+```
+
+#### **2.3 Improvement Across Individual Time Series**
+
+```{r}
+series_improvement <- accuracy_all %>%
+  select(category, region, model, MAPE) %>%
+  pivot_wider(
+    names_from = model,
+    values_from = MAPE
+  ) %>%
+  mutate(
+    ETS_Improvement = SNAIVE - ETS,
+    ARIMA_Improvement = SNAIVE - ARIMA,
+    Best_Improvement = SNAIVE - pmin(ETS, ARIMA)
+  )
+
+improvement_summary <- series_improvement %>%
+  summarise(
+    Total_Series = n(),
+    ETS_Beats_SNAIVE = sum(ETS_Improvement > 0),
+    ARIMA_Beats_SNAIVE = sum(ARIMA_Improvement > 0),
+    Either_Beats_SNAIVE = sum(Best_Improvement > 0),
+    Neither_Beats_SNAIVE = sum(Best_Improvement <= 0),
+    Improvement_Over_1pp = sum(Best_Improvement >= 1),
+    Improvement_Over_2pp = sum(Best_Improvement >= 2)
+  )
+
+improvement_summary
+```
+
+#### **2.4 Distribution of Forecast Improvements**
+
+```{r}
+ggplot(series_improvement, aes(x = Best_Improvement)) +
+  geom_histogram(
+    binwidth = 0.25,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Forecast Accuracy Improvements Over Seasonal Naive",
+    subtitle = "Best of ETS and ARIMA across 120 time series",
+    x = "MAPE Reduction (Percentage Points)",
+    y = "Number of Time Series"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+series_improvement %>%
+  arrange(desc(Best_Improvement)) %>%
+  slice_head(n = 10)
+```
+
+## **3. Practical Significance**
+
+#### **3.1 Illustrative Financial Impact**
+
+```{r}
+practical_impact <- expand_grid(
+  Scenario = c(
+    "Household",
+    "Small Retailer",
+    "Large Retailer"
+  ),
+  model = c("SNAIVE", "ETS", "ARIMA")
+) %>%
+  mutate(
+    Monthly_Budget = case_when(
+      Scenario == "Household" ~ 800,
+      Scenario == "Small Retailer" ~ 100000,
+      Scenario == "Large Retailer" ~ 1000000
+    )
+  ) %>%
+  left_join(
+    model_improvement %>%
+      select(model, Mean_MAPE, MAPE_Reduction),
+    by = "model"
+  ) %>%
+  mutate(
+    Illustrative_Error = round(
+      Monthly_Budget * Mean_MAPE / 100, 2
+    ),
+    Error_Reduction = round(
+      Monthly_Budget * MAPE_Reduction / 100, 2
+    )
+  )
+
+practical_impact %>%
+  print(n = Inf, width = Inf)
+```
+
+## **4. Actual vs. Forecasted Price Indexes**
+
+### **4.1 Combine the Original Datasets**
+
+```         
+```
+
+```{r}
+library(readxl)
+
+# Download original dataset from GitHub
+temp_file <- tempfile(fileext = ".xlsx")
+
+download.file(
+  paste0(repo, "FMAP.xlsx"),
+  destfile = temp_file,
+  mode = "wb"
+)
+
+# Import original data
+fmap_raw <- read_excel(temp_file, sheet = "Data")
+
+# Identify the 120 selected series
+selected_series <- accuracy_all %>%
+  distinct(category, region)
+
+# Filter to our project's selected series
+fmap_all <- fmap_raw %>%
+  rename(
+    category = EFPG_name,
+    region = Metroregion_name
+  ) %>%
+  semi_join(
+    selected_series,
+    by = c("category", "region")
+  ) %>%
+  mutate(
+    Month_Index = yearmonth(make_date(Year, Month, 1))
+  ) %>%
+  select(category, region, Month_Index, Price_index_GEKS) %>%
+  arrange(category, region, Month_Index)
+
+glimpse(fmap_all)
+dim(fmap_all)
+```
+
+#### **4.2 Fit Models and Generate 2018 Forecasts**
+
+```{r}
+# Convert to time series format
+fmap_ts <- fmap_all %>%
+  as_tsibble(
+    key = c(category, region),
+    index = Month_Index
+  )
+
+# Recreate original training and testing split
+train_all <- fmap_ts %>%
+  filter(year(Month_Index) <= 2017)
+
+test_all <- fmap_ts %>%
+  filter(year(Month_Index) == 2018)
+
+# Fit the three original models
+fit_all <- train_all %>%
+  model(
+    SNAIVE = SNAIVE(Price_index_GEKS),
+    ETS = ETS(Price_index_GEKS),
+    ARIMA = ARIMA(Price_index_GEKS)
+  )
+
+# Generate 12-month forecasts
+forecast_all <- fit_all %>%
+  forecast(h = 12)
+
+# Verify forecast counts
+forecast_all %>%
+  as_tibble() %>%
+  count(.model)
+```
+
+#### **4.3 Verify Forecast Accuracy**
+
+```{r}
+regenerated_accuracy <- forecast_all %>%
+  accuracy(fmap_ts) %>%
+  as_tibble() %>%
+  group_by(.model) %>%
+  summarise(
+    Mean_RMSE = mean(RMSE),
+    Mean_MAE = mean(MAE),
+    Mean_MAPE = mean(MAPE),
+    .groups = "drop"
+  )
+
+regenerated_accuracy
+```
+
+#### **4.4 Prepare Monthly Forecast Errors**
+
+```{r}
+forecast_errors <- forecast_all %>%
+  as_tibble() %>%
+  select(category, region, Month_Index, .model, .mean) %>%
+  left_join(
+    test_all %>%
+      as_tibble() %>%
+      select(category, region, Month_Index, Price_index_GEKS),
+    by = c("category", "region", "Month_Index")
+  ) %>%
+  rename(
+    model = .model,
+    Forecast = .mean,
+    Actual = Price_index_GEKS
+  ) %>%
+  mutate(
+    Error = Actual - Forecast,
+    Absolute_Error = abs(Error),
+    Percentage_Error = (Error / Actual) * 100,
+    APE = abs(Percentage_Error)
+  )
+
+glimpse(forecast_errors)
+
+sum(is.na(forecast_errors$Actual))
+```
+
+#### **4.5 Best vs. Worst Model Comparisons**
+
+```{r}
+# Calculate MAPE for each regenerated forecast
+series_rankings <- forecast_errors %>%
+  group_by(category, region, model) %>%
+  summarise(MAPE = mean(APE), .groups = "drop")
+
+# Select three contrasting examples
+selected_examples <- bind_rows(
+  series_improvement %>%
+    slice_max(Best_Improvement, n = 1, with_ties = FALSE),
+  series_improvement %>%
+    filter(category == "Other red and orange vegetables, fresh",
+           region == "Census Region 2: Midwest"),
+  series_improvement %>%
+    slice_min(Best_Improvement, n = 1, with_ties = FALSE)
+) %>%
+  select(category, region)
+
+# Identify best and worst models
+comparison_models <- series_rankings %>%
+  semi_join(selected_examples,
+            by = c("category", "region")) %>%
+  group_by(category, region) %>%
+  arrange(MAPE, .by_group = TRUE) %>%
+  filter(row_number() == 1 | row_number() == n()) %>%
+  mutate(Performance = if_else(
+    row_number() == 1, "Best", "Worst"
+  )) %>%
+  ungroup()
+
+comparison_models
+```
+
+#### **4.6 Plot Actual vs. Forecasted Values**
+
+```{r}
+plot_data <- forecast_errors %>%
+  inner_join(
+    comparison_models,
+    by = c("category", "region", "model")
+  ) %>%
+  mutate(
+    Series = paste(
+      category,
+      str_remove(region, "Census Region [1-4]: "),
+      sep = "\n"
+    ),
+    Forecast_Label = paste(Performance, model, sep = ": ")
+  )
+
+ggplot(plot_data, aes(x = as.Date(Month_Index))) +
+  geom_line(
+    aes(y = Actual, color = "Actual"),
+    linewidth = 1.1
+  ) +
+  geom_line(
+    aes(y = Forecast, color = Forecast_Label),
+    linewidth = 0.9,
+    linetype = "dashed"
+  ) +
+  facet_wrap(~Series, ncol = 1, scales = "free_y") +
+  scale_color_manual(values = c(
+    "Actual" = "black",
+    "Best: ARIMA" = "#0072B2",
+    "Best: ETS" = "#009E73",
+    "Best: SNAIVE" = "#56B4E9",
+    "Worst: ARIMA" = "#D55E00",
+    "Worst: ETS" = "#CC79A7",
+    "Worst: SNAIVE" = "#E69F00"
+  )) +
+  scale_x_date(date_breaks = "2 months",
+               date_labels = "%b") +
+  labs(
+    title = "Best and Worst Model Forecasts in 2018",
+    subtitle = "Selected food categories and regions",
+    x = "Month",
+    y = "Retail Food Price Index",
+    color = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+## **5. Seasonal Strength and Forecast Accuracy**
+
+#### **5.1 Combine Seasonal Strength Results**
+
+```{r}
+seasonality_all <- bind_rows(
+  read_csv(paste0(repo, "FMAP_Julia_Seasonality.csv"),
+           show_col_types = FALSE),
+  read_csv(paste0(repo, "FMAP_Hannah_Seasonality.csv"),
+           show_col_types = FALSE),
+  read_csv(paste0(repo, "FMAP_Marina_Seasonality.csv"),
+           show_col_types = FALSE)
+)
+
+glimpse(seasonality_all)
+
+dim(seasonality_all)
+```
+
+#### **5.2 Calculate Correlations**
+
+```{r}
+seasonal_accuracy <- accuracy_all %>%
+  left_join(
+    seasonality_all,
+    by = c("category", "region")
+  )
+
+seasonal_accuracy %>%
+  group_by(model) %>%
+  summarise(
+    Series = n(),
+    Missing = sum(is.na(seasonal_strength) | is.na(MAE)),
+    Pearson = cor(seasonal_strength, MAE,
+                  use = "complete.obs"),
+    Spearman = cor(seasonal_strength, MAE,
+                   method = "spearman",
+                   use = "complete.obs"),
+    .groups = "drop"
+  )
+```
+
+#### **5.3 Visualize Seasonal Strength vs. MAE**
+
+```{r}
+ggplot(seasonal_accuracy,
+       aes(x = seasonal_strength, y = MAE)) +
+  geom_point(alpha = 0.65, color = "steelblue") +
+  geom_smooth(
+    method = "lm",
+    se = TRUE,
+    color = "black"
+  ) +
+  facet_wrap(~model, nrow = 1) +
+  labs(
+    title = "Relationship Between Seasonality and Forecast Accuracy",
+    subtitle = "120 food and region time series per model",
+    x = "Seasonal Strength",
+    y = "Mean Absolute Error (MAE)"
+  ) +
+  theme_minimal()
+```
+
+## **6. Monthly Forecast Errors and External Factors**
+
+#### **6.1 Monthly Forecast Error Summary**
+
+```{r}
+monthly_errors <- forecast_errors %>%
+  group_by(Month_Index, model) %>%
+  summarise(
+    Mean_Error = mean(Percentage_Error),
+    MAPE = mean(APE),
+    Median_APE = median(APE),
+    Max_APE = max(APE),
+    .groups = "drop"
+  )
+
+monthly_errors %>%
+  print(n = 36)
+```
+
+#### **6.2 Monthly Forecast Error Visualization**
+
+```{r}
+ggplot(monthly_errors,
+       aes(x = as.Date(Month_Index),
+           y = MAPE,
+           color = model)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  scale_x_date(
+    date_breaks = "1 month",
+    date_labels = "%b"
+  ) +
+  labs(
+    title = "Monthly Forecast Errors Throughout 2018",
+    subtitle = "Average absolute percentage error across 120 time series",
+    x = "Month",
+    y = "MAPE (%)",
+    color = "Model"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+#### **6.3 Identify the Largest Forecast Misses**
+
+```{r}
+largest_misses <- forecast_errors %>%
+  arrange(desc(APE)) %>%
+  select(
+    category, region, Month_Index,
+    model, Actual, Forecast,
+    Percentage_Error, APE
+  ) %>%
+  slice_head(n = 15)
+
+largest_misses %>%
+  print(n = 15, width = Inf)
+```
+
+#### **6.4 Identify Months Where All Models Struggled**
+
+```{r}
+shared_misses <- forecast_errors %>%
+  group_by(category, region, Month_Index) %>%
+  summarise(
+    Actual = first(Actual),
+    Average_APE = mean(APE),
+    Lowest_APE = min(APE),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(Lowest_APE)) %>%
+  slice_head(n = 10)
+
+shared_misses %>%
+  print(n = 10, width = Inf)
+```
